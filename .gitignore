@@ -7,14 +7,15 @@ docker/minio/
 docker/plugins/
 docker/postgres/
 
-#DBT cache
+#DBT cache and local state
 banking_dbt/.dbt/
 banking_dbt/analyses/
 banking_dbt/logs/
 banking_dbt/macros/
 banking_dbt/seeds/
 banking_dbt/target/
-banking_dbt/tests/
+# banking_dbt/tests/ removed: dbt's tests/ is project SOURCE, not cache.
+# Ignoring it meant singular tests could never reach GitHub or CI.
 
 .env
 __pycache__/
