@@ -1,0 +1,127 @@
+version: 2
+
+# Data quality tests for the banking warehouse.
+#
+# Severity policy:
+#   error - key integrity. If these fail the data is wrong and a deploy must stop.
+#   warn  - invariants that a streaming CDC pipeline can violate transiently
+#           (e.g. a transaction landing microseconds before its parent account).
+#           Surfaced on every run, but they do not block a deploy.
+
+models:
+
+  # ----------------------------------------------------------------- staging
+  - name: stg_customers
+    description: One row per customer, deduplicated to the latest version by created_at.
+    columns:
+      - name: customer_id
+        description: Primary key, sourced from the Postgres customers table via CDC.
+        tests: [unique, not_null]
+      - name: email
+        tests:
+          - not_null:
+              config:
+                severity: warn
+
+  - name: stg_accounts
+    description: One row per account, deduplicated to the latest version by created_at.
+    columns:
+      - name: account_id
+        description: Primary key.
+        tests: [unique, not_null]
+      - name: customer_id
+        description: Owning customer. Must resolve to a customer in stg_customers.
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_customers')
+                field: customer_id
+              config:
+                severity: warn
+      - name: account_type
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['SAVINGS', 'CHECKING']
+      - name: currency
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['USD']
+              config:
+                severity: warn   # widen this list before trading a second currency
+
+  - name: stg_transactions
+    description: One row per transaction. No dedup - transactions are append-only.
+    columns:
+      - name: transaction_id
+        tests: [unique, not_null]
+      - name: account_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_accounts')
+                field: account_id
+              config:
+                severity: warn
+      - name: amount
+        tests: [not_null]
+      - name: transaction_type
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER']
+      - name: status
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['COMPLETED']
+              config:
+                severity: warn   # add PENDING/FAILED here when the source emits them
+
+  # ------------------------------------------------------------------- marts
+  - name: dim_customers
+    description: >
+      SCD Type 2 customer dimension built from customers_snapshot. A customer
+      appears once per version, so customer_id is deliberately NOT unique here -
+      see the singular test asserting exactly one current row per customer.
+    columns:
+      - name: customer_id
+        tests: [not_null]
+      - name: effective_from
+        tests: [not_null]
+
+  - name: dim_accounts
+    description: SCD Type 2 account dimension built from accounts_snapshot.
+    columns:
+      - name: account_id
+        tests: [not_null]
+      - name: effective_from
+        tests: [not_null]
+
+  - name: fact_transactions
+    description: Incremental transaction fact, grained one row per transaction.
+    columns:
+      - name: transaction_id
+        description: Grain of the table and the incremental unique_key.
+        tests: [unique, not_null]
+      - name: account_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_accounts')
+                field: account_id
+              config:
+                severity: warn
+      - name: customer_id
+        description: >
+          Denormalised from stg_accounts via LEFT JOIN, so it is nullable by
+          design when a transaction arrives before its account. Not tested for
+          not_null; the orphan is caught by the account_id relationships test.
+      - name: amount
+        tests: [not_null]
+      - name: transaction_time
+        tests: [not_null]
